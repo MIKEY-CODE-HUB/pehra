@@ -7,12 +7,14 @@ import { createLoginLimiter } from './auth/rate-limit.js';
 import { createAuthRouter } from './http/routes/auth.js';
 import { createSitesRouter } from './http/routes/sites.js';
 import { createGuardsRouter } from './http/routes/guards.js';
+import { createSupervisorRouter } from './http/routes/supervisor.js';
 
 const PgSessionStore = connectPgSimple(session);
 
 export function createApp({
   pool = getPool(),
   loginLimiter = createLoginLimiter(),
+  testHooks = {},
 } = {}) {
   const config = getConfig();
   const app = express();
@@ -57,6 +59,7 @@ export function createApp({
   app.use('/api/auth', createAuthRouter({ pool, loginLimiter }));
   app.use('/api/sites', createSitesRouter({ pool }));
   app.use('/api/guards', createGuardsRouter({ pool }));
+  app.use('/api', createSupervisorRouter({ pool, testHooks }));
 
   app.use((err, _req, res, _next) => {
     const status = err.status || 500;

@@ -9,6 +9,9 @@ import { createLoginLimiter } from '../src/auth/rate-limit.js';
 async function resetTables(pool) {
   await pool.query(`
     TRUNCATE TABLE
+      attendance_events,
+      assignments,
+      shift_slots,
       guard_site_eligibility,
       supervisor_sites,
       guards,

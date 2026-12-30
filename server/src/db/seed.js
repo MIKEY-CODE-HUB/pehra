@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import { getPool } from '../db/pool.js';
 import { runMigrations } from '../db/migrate.js';
 import { getConfig } from '../config/env.js';
+import { todayInKolkata } from '../http/validate.js';
 
 /**
  * Idempotently seed Agency A (with Owner + Supervisor + fake sites & guards)
@@ -152,18 +153,178 @@ export async function seedPhase2Data(pool = getPool()) {
   };
 }
 
+function addOneDay(ymd) {
+  const dt = new Date(`${ymd}T00:00:00.000Z`);
+  dt.setUTCDate(dt.getUTCDate() + 1);
+  return dt.toISOString().slice(0, 10);
+}
+
+async function ensureSlotWithAssignment(
+  pool,
+  {
+    agencyId,
+    siteId,
+    shiftDate,
+    slotLabel,
+    shiftBucket,
+    startAt,
+    endAt,
+    slotStatus,
+    guardId,
+    assignmentStatus,
+  }
+) {
+  await pool.query(
+    `INSERT INTO shift_slots (
+       agency_id, site_id, shift_date, slot_label, shift_bucket,
+       start_at, end_at, status
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     ON CONFLICT (agency_id, site_id, shift_date, start_at, slot_label) DO NOTHING`,
+    [
+      agencyId,
+      siteId,
+      shiftDate,
+      slotLabel,
+      shiftBucket,
+      startAt,
+      endAt,
+      slotStatus,
+    ]
+  );
+
+  const { rows: slotRows } = await pool.query(
+    `SELECT id FROM shift_slots
+     WHERE agency_id = $1 AND site_id = $2 AND shift_date = $3
+       AND start_at = $4 AND slot_label = $5`,
+    [agencyId, siteId, shiftDate, startAt, slotLabel]
+  );
+  const slotId = slotRows[0].id;
+
+  const { rows: existingAssign } = await pool.query(
+    `SELECT id FROM assignments
+     WHERE shift_slot_id = $1 AND is_active_for_slot = true`,
+    [slotId]
+  );
+  if (existingAssign.length > 0) {
+    return { slotId, assignmentId: existingAssign[0].id };
+  }
+
+  const { rows: assignRows } = await pool.query(
+    `INSERT INTO assignments (
+       agency_id, shift_slot_id, guard_id, status, verification, is_active_for_slot
+     )
+     VALUES ($1, $2, $3, $4, 'UNVERIFIED', true)
+     RETURNING id`,
+    [agencyId, slotId, guardId, assignmentStatus]
+  );
+
+  return { slotId, assignmentId: assignRows[0].id };
+}
+
+/**
+ * Seed today's shifts in Asia/Kolkata:
+ * - SITE-01 Morning (AT_RISK)
+ * - SITE-01 Afternoon (CONFIRMED)
+ * - SITE-01 Night crossing midnight (SCHEDULED)
+ * - SITE-02 Unassigned site slot (AT_RISK)
+ * - Agency B slot (AT_RISK)
+ */
+export async function seedPhase3Data(pool = getPool(), phase2Ids) {
+  const ids = phase2Ids || (await seedPhase2Data(pool));
+  const today = todayInKolkata();
+  const tomorrow = addOneDay(today);
+
+  const atRiskShift = await ensureSlotWithAssignment(pool, {
+    agencyId: ids.agencyAId,
+    siteId: ids.site1Id,
+    shiftDate: today,
+    slotLabel: 'Morning-Gate',
+    shiftBucket: 'DAY',
+    startAt: `${today}T06:00:00+05:30`,
+    endAt: `${today}T14:00:00+05:30`,
+    slotStatus: 'AT_RISK',
+    guardId: ids.guardIds[0],
+    assignmentStatus: 'AT_RISK',
+  });
+
+  const confirmedShift = await ensureSlotWithAssignment(pool, {
+    agencyId: ids.agencyAId,
+    siteId: ids.site1Id,
+    shiftDate: today,
+    slotLabel: 'Afternoon-Gate',
+    shiftBucket: 'DAY',
+    startAt: `${today}T14:00:00+05:30`,
+    endAt: `${today}T22:00:00+05:30`,
+    slotStatus: 'OPEN',
+    guardId: ids.guardIds[1],
+    assignmentStatus: 'CONFIRMED',
+  });
+
+  const nightShift = await ensureSlotWithAssignment(pool, {
+    agencyId: ids.agencyAId,
+    siteId: ids.site1Id,
+    shiftDate: today,
+    slotLabel: 'Night-Gate',
+    shiftBucket: 'NIGHT',
+    startAt: `${today}T22:00:00+05:30`,
+    endAt: `${tomorrow}T06:00:00+05:30`,
+    slotStatus: 'OPEN',
+    guardId: ids.guardIds[2],
+    assignmentStatus: 'SCHEDULED',
+  });
+
+  const unassignedSiteShift = await ensureSlotWithAssignment(pool, {
+    agencyId: ids.agencyAId,
+    siteId: ids.site2Id,
+    shiftDate: today,
+    slotLabel: 'Depot-Morning',
+    shiftBucket: 'DAY',
+    startAt: `${today}T06:00:00+05:30`,
+    endAt: `${today}T14:00:00+05:30`,
+    slotStatus: 'AT_RISK',
+    guardId: ids.guardIds[1],
+    assignmentStatus: 'AT_RISK',
+  });
+
+  const agencyBShift = await ensureSlotWithAssignment(pool, {
+    agencyId: ids.agencyBId,
+    siteId: ids.siteBId,
+    shiftDate: today,
+    slotLabel: 'Tower-Morning',
+    shiftBucket: 'DAY',
+    startAt: `${today}T06:00:00+05:30`,
+    endAt: `${today}T14:00:00+05:30`,
+    slotStatus: 'AT_RISK',
+    guardId: ids.guardBId,
+    assignmentStatus: 'AT_RISK',
+  });
+
+  return {
+    ...ids,
+    today,
+    atRiskShift,
+    confirmedShift,
+    nightShift,
+    unassignedSiteShift,
+    agencyBShift,
+  };
+}
+
 // Allow running directly via `npm run seed`
 import { fileURLToPath } from 'node:url';
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   getConfig();
   const pool = getPool();
   runMigrations(pool)
-    .then(() => seedPhase2Data(pool))
+    .then(() => seedPhase3Data(pool))
     .then((ids) => {
       console.log('Seed complete:', {
         agencyAId: ids.agencyAId,
+        today: ids.today,
         sitesSeeded: 2,
         guardsSeeded: ids.guardIds.length,
+        shiftsSeeded: 4,
       });
       return pool.end();
     })

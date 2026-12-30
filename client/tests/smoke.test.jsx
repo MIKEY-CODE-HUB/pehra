@@ -3,8 +3,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import { App } from '../src/App.jsx';
 import { LoginPage } from '../src/pages/LoginPage.jsx';
+import { SupervisorTodayPage } from '../src/pages/SupervisorTodayPage.jsx';
 
-describe('Client Phase 2 views', () => {
+describe('Client Phase 2 & 3 views', () => {
   it('renders session check shell on initial load', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
@@ -22,5 +23,12 @@ describe('Client Phase 2 views', () => {
     expect(html).toContain('Pehra Sign In');
     expect(html).toContain('type="email"');
     expect(html).toContain('type="password"');
+  });
+
+  it('renders supervisor today loading state with safe -- counts (never 0 At-Risk)', () => {
+    const html = renderToStaticMarkup(<SupervisorTodayPage />);
+    expect(html).toContain('At-Risk');
+    expect(html).toContain('--');
+    expect(html).not.toContain('Find replacement');
   });
 });

@@ -274,3 +274,97 @@ h3 {
   color: #78350f;
   border: 1px solid #fcd34d;
 }
+
+.counts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (min-width: 640px) {
+  .counts-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.count-pill {
+  border-radius: 8px;
+  padding: 10px;
+  border: 1px solid #d1d5db;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.count-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.count-pill strong {
+  font-size: 1.25rem;
+}
+
+.count-danger {
+  background: #fee2e2;
+  border-color: #fca5a5;
+  color: #7f1d1d;
+}
+
+.count-warn {
+  background: #fef3c7;
+  border-color: #fcd34d;
+  color: #78350f;
+}
+
+.count-ok {
+  background: #dcfce7;
+  border-color: #86efac;
+  color: #14532d;
+}
+
+.count-muted {
+  background: #f3f4f6;
+  color: #1f2937;
+}
+
+.filter-select {
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid #9ca3af;
+  border-radius: 6px;
+  font: inherit;
+  background: #ffffff;
+}
+
+.shift-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.shift-card-risk {
+  border-left: 5px solid #b91c1c;
+}
+
+.shift-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.audit-box {
+  border-top: 1px solid #e5e7eb;
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+a.btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}

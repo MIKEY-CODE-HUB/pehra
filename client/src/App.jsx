@@ -4,6 +4,7 @@ import { apiRequest, setCsrfToken } from './api.js';
 import { LoginPage } from './pages/LoginPage.jsx';
 import { SitesPage } from './pages/SitesPage.jsx';
 import { GuardsPage } from './pages/GuardsPage.jsx';
+import { SupervisorTodayPage } from './pages/SupervisorTodayPage.jsx';
 
 export function AppShell({ user, onLogout }) {
   const location = useLocation();
@@ -19,6 +20,12 @@ export function AppShell({ user, onLogout }) {
           </span>
         </div>
         <nav className="top-nav-links">
+          <Link
+            to="/today"
+            className={location.pathname === '/today' ? 'nav-active' : ''}
+          >
+            Today
+          </Link>
           <Link
             to="/sites"
             className={location.pathname === '/sites' ? 'nav-active' : ''}
@@ -45,9 +52,13 @@ export function AppShell({ user, onLogout }) {
 
       <main className="page-shell">
         <Routes>
+          <Route path="/today" element={<SupervisorTodayPage />} />
           <Route path="/sites" element={<SitesPage user={user} />} />
           <Route path="/guards" element={<GuardsPage user={user} />} />
-          <Route path="*" element={<Navigate to="/sites" replace />} />
+          <Route
+            path="*"
+            element={<Navigate to={isOwner ? '/sites' : '/today'} replace />}
+          />
         </Routes>
       </main>
     </div>
