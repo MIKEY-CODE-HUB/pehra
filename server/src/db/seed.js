@@ -180,7 +180,11 @@ async function ensureSlotWithAssignment(
        start_at, end_at, status
      )
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-     ON CONFLICT (agency_id, site_id, shift_date, start_at, slot_label) DO NOTHING`,
+     ON CONFLICT (agency_id, site_id, shift_date, start_at, slot_label)
+     DO UPDATE SET
+       shift_bucket = EXCLUDED.shift_bucket,
+       end_at = EXCLUDED.end_at,
+       status = EXCLUDED.status`,
     [
       agencyId,
       siteId,
@@ -207,6 +211,16 @@ async function ensureSlotWithAssignment(
     [slotId]
   );
   if (existingAssign.length > 0) {
+    await pool.query(
+      `UPDATE assignments
+       SET guard_id = $2,
+           status = $3,
+           verification = 'UNVERIFIED',
+           confirmed_at = NULL,
+           updated_at = now()
+       WHERE id = $1`,
+      [existingAssign[0].id, guardId, assignmentStatus]
+    );
     return { slotId, assignmentId: existingAssign[0].id };
   }
 

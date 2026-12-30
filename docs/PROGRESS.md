@@ -1,7 +1,25 @@
 # Progress Log — Pehra
 
 > Chronological ledger of completed work, observed evidence, untested items, open questions, and next actions.
-> **Current truth (30 December 2026):** Foundation + 2 core slices (`Sites & Guards`, `Supervisor Today + Mark Present`) implemented with PostgreSQL + automated tests (`16` server, `3` client). **Zero agency interviews conducted (`0/3`).**
+> **Current truth (30 December 2026):** Foundation + 2 core slices (`Sites & Guards`, `Supervisor Today + Mark Present`) implemented with PostgreSQL + automated tests (`18` server, `3` client). **Zero agency interviews conducted (`0/3`). Interactive 360px browser clicks & screenshots remain untested (no built-in browser tool).**
+
+---
+
+## 2026-12-30 — Demo-Readiness Hardening
+
+### Completed
+- **Root-cause fix & repeatable seed:** Diagnosed `present: 1, atRisk: 0` on `pehra_dev` (`Morning-Gate` had already been transitioned to `ON_SHIFT` during an earlier walkthrough via `walkthrough-2722`, and `seed.js` previously returned early without resetting seeded slot/assignment states). Updated [seed.js](../server/src/db/seed.js) to restore seeded demo slots (`AT_RISK`, `CONFIRMED`, `SCHEDULED`) idempotently on every run without touching `pehra_dev` without owner approval.
+- **Transactional master-data auditing (`F01` + `F12`):** Added [004_audit_metadata.sql](../server/migrations/004_audit_metadata.sql) (`metadata_json` on `attendance_events`) and [audit.js](../server/src/db/audit.js); updated [sites.js](../server/src/http/routes/sites.js) and [guards.js](../server/src/http/routes/guards.js) so every create, edit, deactivate, and eligibility/ban update writes an `attendance_events` row inside the same SQL transaction (`SITE_CREATED`, `SITE_UPDATED`, `SITE_DEACTIVATED`, `GUARD_CREATED`, `GUARD_UPDATED`, `GUARD_DEACTIVATED`, `ELIGIBILITY_UPDATED`).
+- **Exact idempotent replay with `auditEvent`:** Updated [attendance.js](../server/src/services/attendance.js) to pre-allocate `id` (`nextval`) and `occurred_at` before inserting into `attendance_events`, storing `{ assignment, slot, auditEvent }` in `response_snapshot_json` so retries with the same `X-Request-Id` return the exact first JSON response.
+- **Removed `testHooks`:** Removed `testHooks` from [app.js](../server/src/app.js), [supervisor.js](../server/src/http/routes/supervisor.js), and [attendance.js](../server/src/services/attendance.js). Rollback tests now force real PostgreSQL failures in `pehra_test` via temporary `BEFORE INSERT` triggers on `attendance_events`.
+
+### Evidence
+- `server`: `3` test files, `18/18` tests passed (`supervisor-today.test.js` 9/9, `sites-guards.test.js` 8/8, `health.test.js` 1/1), `eslint .` passed, `prettier --check .` passed.
+- `client`: `1` test file, `3/3` SSR tests passed (`smoke.test.jsx`), `eslint .` passed, `prettier --check .` passed, `vite build` passed.
+- `git ls-files` confirmed `.env`, `node_modules`, and `dist` are not tracked.
+
+### Untested
+- **Interactive 360px browser walkthrough & screenshots:** Untested (no built-in browser tool available in environment).
 
 ---
 

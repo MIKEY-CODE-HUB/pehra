@@ -11,14 +11,14 @@ const DEFAULT_PRESENT_REASON = 'Supervisor confirmed presence at site';
  * Mark an assignment ON_SHIFT (VERIFIED) and its slot COVERED inside one
  * PostgreSQL transaction together with an append-only audit row.
  *
- * - Same requestId replays the original committed response idempotently.
+ * - Same requestId replays the exact first response (including auditEvent).
  * - Concurrent requests with different requestIds lock the assignment row:
  *   first succeeds (200), second hits ON_SHIFT -> rejected with 409.
  * - Any failure (including audit insert) rolls back the entire transaction.
  */
 export async function markAssignmentPresent(
   pool,
-  { assignmentId, user, requestId, reason, beforeAuditInsert }
+  { assignmentId, user, requestId, reason }
 ) {
   return withTransaction(async (client) => {
     if (requestId) {
@@ -112,11 +112,16 @@ export async function markAssignmentPresent(
     const auditReason =
       reason && reason.trim() ? reason.trim() : DEFAULT_PRESENT_REASON;
 
-    if (typeof beforeAuditInsert === 'function') {
-      await beforeAuditInsert(client);
-    }
+    // Pre-allocate sequence ID and timestamp so fullResponse (including auditEvent)
+    // is stored in one INSERT without needing UPDATE on append-only attendance_events.
+    const { rows: seqRows } = await client.query(
+      `SELECT nextval(pg_get_serial_sequence('attendance_events', 'id')) AS id,
+              now() AS occurred_at`
+    );
+    const auditId = seqRows[0].id;
+    const occurredAt = seqRows[0].occurred_at;
 
-    const snapshot = {
+    const fullPayload = {
       assignment: {
         id: updatedAssignments[0].id,
         shiftSlotId: updatedAssignments[0].shift_slot_id,
@@ -131,17 +136,27 @@ export async function markAssignmentPresent(
         shiftDate: updatedSlots[0].shift_date,
         status: updatedSlots[0].status,
       },
+      auditEvent: {
+        id: auditId,
+        eventType: 'SUPERVISOR_MARK_PRESENT',
+        oldState: current.assignment_status,
+        newState: nextAssignmentStatus,
+        actorType: user.role,
+        actorId: user.id,
+        reason: auditReason,
+        occurredAt,
+      },
     };
 
-    const { rows: auditRows } = await client.query(
+    await client.query(
       `INSERT INTO attendance_events (
-         agency_id, entity_type, entity_id, event_type,
+         id, agency_id, entity_type, entity_id, event_type,
          old_state, new_state, actor_type, actor_id,
-         reason, request_id, response_snapshot_json
+         reason, request_id, response_snapshot_json, occurred_at
        )
-       VALUES ($1, 'ASSIGNMENT', $2, 'SUPERVISOR_MARK_PRESENT', $3, $4, $5, $6, $7, $8, $9)
-       RETURNING id, event_type, old_state, new_state, actor_type, actor_id, reason, occurred_at`,
+       VALUES ($1, $2, 'ASSIGNMENT', $3, 'SUPERVISOR_MARK_PRESENT', $4, $5, $6, $7, $8, $9, $10, $11)`,
       [
+        auditId,
         user.agencyId,
         assignmentId,
         current.assignment_status,
@@ -150,25 +165,14 @@ export async function markAssignmentPresent(
         user.id,
         auditReason,
         requestId || null,
-        JSON.stringify(snapshot),
+        JSON.stringify(fullPayload),
+        occurredAt,
       ]
     );
 
     return {
       replayed: false,
-      payload: {
-        ...snapshot,
-        auditEvent: {
-          id: auditRows[0].id,
-          eventType: auditRows[0].event_type,
-          oldState: auditRows[0].old_state,
-          newState: auditRows[0].new_state,
-          actorType: auditRows[0].actor_type,
-          actorId: auditRows[0].actor_id,
-          reason: auditRows[0].reason,
-          occurredAt: auditRows[0].occurred_at,
-        },
-      },
+      payload: fullPayload,
     };
   }, pool);
 }

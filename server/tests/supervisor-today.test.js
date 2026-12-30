@@ -37,7 +37,6 @@ describe('Phase 3: Supervisor Today + Mark Present + Audit Trail', () => {
   let app;
   let limiter;
   let ids;
-  let shouldFailAudit = false;
 
   const supEmail =
     process.env.SEED_SUPERVISOR_EMAIL || 'supervisor@pehra.local';
@@ -47,21 +46,10 @@ describe('Phase 3: Supervisor Today + Mark Present + Audit Trail', () => {
     pool = getPool();
     await runMigrations(pool);
     limiter = createLoginLimiter({ maxAttempts: 5, windowMs: 60_000 });
-    app = createApp({
-      pool,
-      loginLimiter: limiter,
-      testHooks: {
-        beforeAuditInsert: async () => {
-          if (shouldFailAudit) {
-            throw new Error('Simulated audit table write failure');
-          }
-        },
-      },
-    });
+    app = createApp({ pool, loginLimiter: limiter });
   });
 
   beforeEach(async () => {
-    shouldFailAudit = false;
     limiter.clearAll();
     await resetTables(pool);
     ids = await seedPhase3Data(pool);
@@ -126,6 +114,42 @@ describe('Phase 3: Supervisor Today + Mark Present + Audit Trail', () => {
       pending: 0,
       atRisk: 0,
     });
+  });
+
+  it('is repeatable: re-running seedPhase3Data restores AT_RISK, CONFIRMED, SCHEDULED demo state', async () => {
+    const { agent, csrfToken } = await signIn(app, supEmail, supPass);
+
+    // Confirm the AT_RISK assignment
+    const confirmRes = await agent
+      .post(`/api/assignments/${ids.atRiskShift.assignmentId}/confirm`)
+      .set('X-CSRF-Token', csrfToken)
+      .set('X-Request-Id', crypto.randomUUID())
+      .send({ action: 'PRESENT' });
+    expect(confirmRes.status).toBe(200);
+
+    const afterConfirm = await agent.get(
+      `/api/supervisor/today?date=${ids.today}`
+    );
+    expect(afterConfirm.body.counts).toEqual({
+      present: 1,
+      confirmed: 1,
+      pending: 1,
+      atRisk: 0,
+    });
+
+    // Re-running seed restores the demo starting counts cleanly
+    await seedPhase3Data(pool);
+
+    const afterReseed = await agent.get(
+      `/api/supervisor/today?date=${ids.today}`
+    );
+    expect(afterReseed.body.counts).toEqual({
+      present: 0,
+      confirmed: 1,
+      pending: 1,
+      atRisk: 1,
+    });
+    expect(afterReseed.body.slots[0].assignmentStatus).toBe('AT_RISK');
   });
 
   it('blocks supervisor from unassigned site (403) and blocks other agency (404)', async () => {
@@ -208,36 +232,57 @@ describe('Phase 3: Supervisor Today + Mark Present + Audit Trail', () => {
     expect(auditRows[0].c).toBe(1);
   });
 
-  it('rolls back assignment and slot when audit insert fails', async () => {
+  it('rolls back assignment and slot when DB forces an audit insert failure', async () => {
     const { agent, csrfToken } = await signIn(app, supEmail, supPass);
     const assignmentId = ids.atRiskShift.assignmentId;
-    shouldFailAudit = true;
 
-    const res = await agent
-      .post(`/api/assignments/${assignmentId}/confirm`)
-      .set('X-CSRF-Token', csrfToken)
-      .set('X-Request-Id', crypto.randomUUID())
-      .send({ action: 'PRESENT' });
+    await pool.query(`
+      CREATE OR REPLACE FUNCTION test_fail_audit_insert()
+      RETURNS TRIGGER AS $$
+      BEGIN
+        RAISE EXCEPTION 'Simulated DB audit failure';
+      END;
+      $$ LANGUAGE plpgsql;
+    `);
+    await pool.query(`
+      CREATE TRIGGER trg_test_fail_audit
+        BEFORE INSERT ON attendance_events
+        FOR EACH ROW
+        EXECUTE FUNCTION test_fail_audit_insert();
+    `);
 
-    expect(res.status).toBe(500);
+    try {
+      const res = await agent
+        .post(`/api/assignments/${assignmentId}/confirm`)
+        .set('X-CSRF-Token', csrfToken)
+        .set('X-Request-Id', crypto.randomUUID())
+        .send({ action: 'PRESENT' });
 
-    const { rows: assignRows } = await pool.query(
-      'SELECT status, verification FROM assignments WHERE id = $1',
-      [assignmentId]
-    );
-    expect(assignRows[0]).toEqual({
-      status: 'AT_RISK',
-      verification: 'UNVERIFIED',
-    });
+      expect(res.status).toBe(500);
 
-    const { rows: slotRows } = await pool.query(
-      'SELECT status FROM shift_slots WHERE id = $1',
-      [ids.atRiskShift.slotId]
-    );
-    expect(slotRows[0].status).toBe('AT_RISK');
+      const { rows: assignRows } = await pool.query(
+        'SELECT status, verification FROM assignments WHERE id = $1',
+        [assignmentId]
+      );
+      expect(assignRows[0]).toEqual({
+        status: 'AT_RISK',
+        verification: 'UNVERIFIED',
+      });
+
+      const { rows: slotRows } = await pool.query(
+        'SELECT status FROM shift_slots WHERE id = $1',
+        [ids.atRiskShift.slotId]
+      );
+      expect(slotRows[0].status).toBe('AT_RISK');
+    } finally {
+      await pool.query(
+        `DROP TRIGGER IF EXISTS trg_test_fail_audit ON attendance_events;`
+      );
+      await pool.query(`DROP FUNCTION IF EXISTS test_fail_audit_insert();`);
+    }
   });
 
-  it('treats repeated request with same X-Request-Id idempotently', async () => {
+  it('treats repeated request with same X-Request-Id idempotently including auditEvent', async () => {
     const { agent, csrfToken } = await signIn(app, supEmail, supPass);
     const assignmentId = ids.atRiskShift.assignmentId;
     const reqId = crypto.randomUUID();
@@ -248,6 +293,7 @@ describe('Phase 3: Supervisor Today + Mark Present + Audit Trail', () => {
       .set('X-Request-Id', reqId)
       .send({ action: 'PRESENT' });
     expect(first.status).toBe(200);
+    expect(first.body.auditEvent).toBeTruthy();
 
     const retry = await agent
       .post(`/api/assignments/${assignmentId}/confirm`)
@@ -255,8 +301,7 @@ describe('Phase 3: Supervisor Today + Mark Present + Audit Trail', () => {
       .set('X-Request-Id', reqId)
       .send({ action: 'PRESENT' });
     expect(retry.status).toBe(200);
-    expect(retry.body.assignment).toEqual(first.body.assignment);
-    expect(retry.body.slot).toEqual(first.body.slot);
+    expect(retry.body).toEqual(first.body);
 
     const { rows: auditRows } = await pool.query(
       `SELECT COUNT(*)::int AS c FROM attendance_events WHERE entity_id = $1`,

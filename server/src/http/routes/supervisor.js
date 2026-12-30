@@ -61,7 +61,7 @@ const BUCKET_PRIORITY = {
   present: 3,
 };
 
-export function createSupervisorRouter({ pool, testHooks = {} }) {
+export function createSupervisorRouter({ pool }) {
   const router = Router();
   router.use(requireAuth, requireRole('SUPERVISOR', 'OWNER'));
 
@@ -236,7 +236,6 @@ export function createSupervisorRouter({ pool, testHooks = {} }) {
           user: req.user,
           requestId,
           reason: input.reason,
-          beforeAuditInsert: testHooks.beforeAuditInsert,
         });
 
         return res.status(200).json(result.payload);

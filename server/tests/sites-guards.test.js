@@ -166,6 +166,47 @@ describe('Phase 2: Sign-in, Sites, and Guards', () => {
     expect(deactRes.status).toBe(200);
     expect(deactRes.body.guard.isActive).toBe(false);
 
+    // Edit and deactivate site to verify full audit coverage
+    const deactSiteRes = await agent
+      .post(`/api/sites/${siteId}/deactivate`)
+      .set('X-CSRF-Token', csrfToken);
+    expect(deactSiteRes.status).toBe(200);
+    expect(deactSiteRes.body.site.isActive).toBe(false);
+
+    // Edit guard before checking audit trail
+    const editUnarmed = await agent
+      .patch(`/api/guards/${unarmedGuardCreate.body.guard.id}`)
+      .set('X-CSRF-Token', csrfToken)
+      .send({ locality: 'Malviya Nagar' });
+    expect(editUnarmed.status).toBe(200);
+
+    // Verify append-only audit rows exist for site, guard, and eligibility actions
+    const { rows: auditEvents } = await pool.query(
+      `SELECT entity_type, entity_id, event_type, old_state, new_state, actor_id, metadata_json
+       FROM attendance_events
+       WHERE agency_id = $1
+       ORDER BY id ASC`,
+      [ids.agencyAId]
+    );
+    const eventTypes = auditEvents.map((e) => e.event_type);
+    expect(eventTypes).toEqual(
+      expect.arrayContaining([
+        'SITE_CREATED',
+        'SITE_UPDATED',
+        'SITE_DEACTIVATED',
+        'GUARD_CREATED',
+        'GUARD_UPDATED',
+        'GUARD_DEACTIVATED',
+        'ELIGIBILITY_UPDATED',
+      ])
+    );
+    const banAudit = auditEvents.find(
+      (e) => e.event_type === 'ELIGIBILITY_UPDATED'
+    );
+    expect(banAudit.new_state).toBe('BANNED');
+    expect(banAudit.metadata_json.siteId).toBe(siteId);
+    expect(banAudit.actor_id).toBe(ids.ownerAId);
+
     // Active-only list hides deactivated guard, includeInactive keeps history
     const activeList = await agent.get('/api/guards');
     expect(activeList.body.guards.some((g) => g.id === guardId)).toBe(false);
@@ -175,6 +216,68 @@ describe('Phase 2: Sign-in, Sites, and Guards', () => {
     expect(found).toBeTruthy();
     expect(found.isActive).toBe(false);
     expect(found.eligibility[0].isBanned).toBe(true);
+  });
+
+  it('rolls back site, guard, and eligibility writes if audit insert fails', async () => {
+    const { agent, csrfToken } = await signIn(app, ownerEmail, ownerPass);
+
+    await pool.query(`
+      CREATE OR REPLACE FUNCTION test_fail_master_audit()
+      RETURNS TRIGGER AS $$
+      BEGIN
+        RAISE EXCEPTION 'Simulated master-data audit failure';
+      END;
+      $$ LANGUAGE plpgsql;
+    `);
+    await pool.query(`
+      CREATE TRIGGER trg_test_fail_master_audit
+        BEFORE INSERT ON attendance_events
+        FOR EACH ROW
+        EXECUTE FUNCTION test_fail_master_audit();
+    `);
+
+    try {
+      const siteAttempt = await agent
+        .post('/api/sites')
+        .set('X-CSRF-Token', csrfToken)
+        .send({ siteCode: 'SITE-ROLLBACK', name: 'Should Rollback' });
+      expect(siteAttempt.status).toBe(500);
+
+      const guardAttempt = await agent
+        .post('/api/guards')
+        .set('X-CSRF-Token', csrfToken)
+        .send({
+          guardCode: 'G-ROLLBACK',
+          name: 'Should Rollback',
+          phone: '9876543210',
+        });
+      expect(guardAttempt.status).toBe(500);
+
+      const eligAttempt = await agent
+        .put(`/api/guards/${ids.guardIds[0]}/eligibility/${ids.site2Id}`)
+        .set('X-CSRF-Token', csrfToken)
+        .send({ isEligible: false, isBanned: true, banReason: 'Test' });
+      expect(eligAttempt.status).toBe(500);
+
+      const { rows: sitesCheck } = await pool.query(
+        `SELECT 1 FROM sites WHERE site_code = 'SITE-ROLLBACK'`
+      );
+      const { rows: guardsCheck } = await pool.query(
+        `SELECT 1 FROM guards WHERE guard_code = 'G-ROLLBACK'`
+      );
+      const { rows: eligCheck } = await pool.query(
+        `SELECT 1 FROM guard_site_eligibility WHERE guard_id = $1 AND site_id = $2`,
+        [ids.guardIds[0], ids.site2Id]
+      );
+      expect(sitesCheck).toHaveLength(0);
+      expect(guardsCheck).toHaveLength(0);
+      expect(eligCheck).toHaveLength(0);
+    } finally {
+      await pool.query(
+        `DROP TRIGGER IF EXISTS trg_test_fail_master_audit ON attendance_events;`
+      );
+      await pool.query(`DROP FUNCTION IF EXISTS test_fail_master_audit();`);
+    }
   });
 
   it('rejects invalid input (missing field, bad phone, past licence) and writes nothing', async () => {

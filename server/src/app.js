@@ -14,7 +14,6 @@ const PgSessionStore = connectPgSimple(session);
 export function createApp({
   pool = getPool(),
   loginLimiter = createLoginLimiter(),
-  testHooks = {},
 } = {}) {
   const config = getConfig();
   const app = express();
@@ -59,7 +58,7 @@ export function createApp({
   app.use('/api/auth', createAuthRouter({ pool, loginLimiter }));
   app.use('/api/sites', createSitesRouter({ pool }));
   app.use('/api/guards', createGuardsRouter({ pool }));
-  app.use('/api', createSupervisorRouter({ pool, testHooks }));
+  app.use('/api', createSupervisorRouter({ pool }));
 
   app.use((err, _req, res, _next) => {
     const status = err.status || 500;

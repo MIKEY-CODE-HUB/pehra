@@ -7,6 +7,8 @@ import {
   requireCsrf,
   requireRole,
 } from '../middleware.js';
+import { withTransaction } from '../../db/pool.js';
+import { insertAuditEvent } from '../../db/audit.js';
 
 const createSiteSchema = z.object({
   siteCode: z.string().trim().min(1, 'Site code is required').max(40),
@@ -74,7 +76,7 @@ export function createSitesRouter({ pool }) {
       );
       return res.status(200).json({ sites: rows.map(mapSiteRow) });
     } catch (err) {
-      next(err);
+      return next(err);
     }
   });
 
@@ -85,19 +87,40 @@ export function createSitesRouter({ pool }) {
     async (req, res, next) => {
       try {
         const input = parseBody(createSiteSchema, req.body);
-        const { rows } = await pool.query(
-          `INSERT INTO sites (agency_id, site_code, name, address, requires_armed_licence)
-           VALUES ($1, $2, $3, $4, $5)
-           RETURNING *`,
-          [
-            req.user.agencyId,
-            input.siteCode,
-            input.name,
-            input.address,
-            input.requiresArmedLicence,
-          ]
-        );
-        return res.status(201).json({ site: mapSiteRow(rows[0]) });
+        const site = await withTransaction(async (client) => {
+          const { rows } = await client.query(
+            `INSERT INTO sites (agency_id, site_code, name, address, requires_armed_licence)
+             VALUES ($1, $2, $3, $4, $5)
+             RETURNING *`,
+            [
+              req.user.agencyId,
+              input.siteCode,
+              input.name,
+              input.address,
+              input.requiresArmedLicence,
+            ]
+          );
+          const created = mapSiteRow(rows[0]);
+          await insertAuditEvent(client, {
+            agencyId: req.user.agencyId,
+            entityType: 'SITE',
+            entityId: created.id,
+            eventType: 'SITE_CREATED',
+            oldState: 'NONE',
+            newState: 'ACTIVE',
+            actorType: req.user.role,
+            actorId: req.user.id,
+            reason: `Site ${created.siteCode} created`,
+            metadata: {
+              siteCode: created.siteCode,
+              name: created.name,
+              requiresArmedLicence: created.requiresArmedLicence,
+            },
+          });
+          return created;
+        }, pool);
+
+        return res.status(201).json({ site });
       } catch (err) {
         if (err.code === '23505') {
           return next(
@@ -122,34 +145,66 @@ export function createSitesRouter({ pool }) {
         const siteId = parseBody(uuidSchema, req.params.id);
         const input = parseBody(updateSiteSchema, req.body);
 
-        const { rows: existingRows } = await pool.query(
-          `SELECT * FROM sites WHERE id = $1 AND agency_id = $2`,
-          [siteId, req.user.agencyId]
-        );
-        if (existingRows.length === 0) {
-          throw httpError(404, 'SITE_NOT_FOUND', 'Site not found');
-        }
-        const current = existingRows[0];
+        const site = await withTransaction(async (client) => {
+          const { rows: existingRows } = await client.query(
+            `SELECT * FROM sites WHERE id = $1 AND agency_id = $2 FOR UPDATE`,
+            [siteId, req.user.agencyId]
+          );
+          if (existingRows.length === 0) {
+            throw httpError(404, 'SITE_NOT_FOUND', 'Site not found');
+          }
+          const current = existingRows[0];
 
-        const { rows } = await pool.query(
-          `UPDATE sites
-           SET site_code = $3,
-               name = $4,
-               address = $5,
-               requires_armed_licence = $6,
-               updated_at = now()
-           WHERE id = $1 AND agency_id = $2
-           RETURNING *`,
-          [
-            siteId,
-            req.user.agencyId,
-            input.siteCode ?? current.site_code,
-            input.name ?? current.name,
-            input.address ?? current.address,
-            input.requiresArmedLicence ?? current.requires_armed_licence,
-          ]
-        );
-        return res.status(200).json({ site: mapSiteRow(rows[0]) });
+          const { rows } = await client.query(
+            `UPDATE sites
+             SET site_code = $3,
+                 name = $4,
+                 address = $5,
+                 requires_armed_licence = $6,
+                 updated_at = now()
+             WHERE id = $1 AND agency_id = $2
+             RETURNING *`,
+            [
+              siteId,
+              req.user.agencyId,
+              input.siteCode ?? current.site_code,
+              input.name ?? current.name,
+              input.address ?? current.address,
+              input.requiresArmedLicence ?? current.requires_armed_licence,
+            ]
+          );
+          const updated = mapSiteRow(rows[0]);
+
+          await insertAuditEvent(client, {
+            agencyId: req.user.agencyId,
+            entityType: 'SITE',
+            entityId: updated.id,
+            eventType: 'SITE_UPDATED',
+            oldState: current.is_active ? 'ACTIVE' : 'INACTIVE',
+            newState: updated.isActive ? 'ACTIVE' : 'INACTIVE',
+            actorType: req.user.role,
+            actorId: req.user.id,
+            reason: `Site ${updated.siteCode} updated`,
+            metadata: {
+              before: {
+                siteCode: current.site_code,
+                name: current.name,
+                address: current.address,
+                requiresArmedLicence: current.requires_armed_licence,
+              },
+              after: {
+                siteCode: updated.siteCode,
+                name: updated.name,
+                address: updated.address,
+                requiresArmedLicence: updated.requiresArmedLicence,
+              },
+            },
+          });
+
+          return updated;
+        }, pool);
+
+        return res.status(200).json({ site });
       } catch (err) {
         if (err.code === '23505') {
           return next(
@@ -172,17 +227,42 @@ export function createSitesRouter({ pool }) {
     async (req, res, next) => {
       try {
         const siteId = parseBody(uuidSchema, req.params.id);
-        const { rows } = await pool.query(
-          `UPDATE sites
-           SET is_active = false, updated_at = now()
-           WHERE id = $1 AND agency_id = $2
-           RETURNING *`,
-          [siteId, req.user.agencyId]
-        );
-        if (rows.length === 0) {
-          throw httpError(404, 'SITE_NOT_FOUND', 'Site not found');
-        }
-        return res.status(200).json({ site: mapSiteRow(rows[0]) });
+
+        const site = await withTransaction(async (client) => {
+          const { rows: existingRows } = await client.query(
+            `SELECT * FROM sites WHERE id = $1 AND agency_id = $2 FOR UPDATE`,
+            [siteId, req.user.agencyId]
+          );
+          if (existingRows.length === 0) {
+            throw httpError(404, 'SITE_NOT_FOUND', 'Site not found');
+          }
+          const current = existingRows[0];
+
+          const { rows } = await client.query(
+            `UPDATE sites
+             SET is_active = false, updated_at = now()
+             WHERE id = $1 AND agency_id = $2
+             RETURNING *`,
+            [siteId, req.user.agencyId]
+          );
+          const deactivated = mapSiteRow(rows[0]);
+
+          await insertAuditEvent(client, {
+            agencyId: req.user.agencyId,
+            entityType: 'SITE',
+            entityId: deactivated.id,
+            eventType: 'SITE_DEACTIVATED',
+            oldState: current.is_active ? 'ACTIVE' : 'INACTIVE',
+            newState: 'INACTIVE',
+            actorType: req.user.role,
+            actorId: req.user.id,
+            reason: `Site ${deactivated.siteCode} deactivated`,
+          });
+
+          return deactivated;
+        }, pool);
+
+        return res.status(200).json({ site });
       } catch (err) {
         return next(err);
       }

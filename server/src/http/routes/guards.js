@@ -13,6 +13,8 @@ import {
   requireCsrf,
   requireRole,
 } from '../middleware.js';
+import { withTransaction } from '../../db/pool.js';
+import { insertAuditEvent } from '../../db/audit.js';
 
 const optionalExpirySchema = z
   .union([z.string().trim(), z.null()])
@@ -120,6 +122,12 @@ function mapGuardRow(row, eligibility = []) {
   };
 }
 
+function formatEligibilityState(row) {
+  if (!row) return 'NONE';
+  if (row.is_banned) return 'BANNED';
+  return row.is_eligible ? 'ELIGIBLE' : 'INELIGIBLE';
+}
+
 async function getSharedPhoneWarnings(
   pool,
   agencyId,
@@ -193,33 +201,53 @@ export function createGuardsRouter({ pool }) {
   router.post('/', requireCsrf, async (req, res, next) => {
     try {
       const input = parseBody(createGuardSchema, req.body);
-      const { rows } = await pool.query(
-        `INSERT INTO guards (
-           agency_id, guard_code, name, phone_e164, locality,
-           armed_licence_no, armed_licence_expiry
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         RETURNING *`,
-        [
+
+      const { guard, warnings } = await withTransaction(async (client) => {
+        const { rows } = await client.query(
+          `INSERT INTO guards (
+             agency_id, guard_code, name, phone_e164, locality,
+             armed_licence_no, armed_licence_expiry
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING *`,
+          [
+            req.user.agencyId,
+            input.guardCode,
+            input.name,
+            input.phone,
+            input.locality,
+            input.armedLicenceNo,
+            input.armedLicenceExpiry,
+          ]
+        );
+        const created = mapGuardRow(rows[0], []);
+        await insertAuditEvent(client, {
+          agencyId: req.user.agencyId,
+          entityType: 'GUARD',
+          entityId: created.id,
+          eventType: 'GUARD_CREATED',
+          oldState: 'NONE',
+          newState: 'ACTIVE',
+          actorType: req.user.role,
+          actorId: req.user.id,
+          reason: `Guard ${created.guardCode} created`,
+          metadata: {
+            guardCode: created.guardCode,
+            name: created.name,
+            locality: created.locality,
+            armedLicenceExpiry: created.armedLicenceExpiry,
+          },
+        });
+        const phoneWarnings = await getSharedPhoneWarnings(
+          client,
           req.user.agencyId,
-          input.guardCode,
-          input.name,
-          input.phone,
-          input.locality,
-          input.armedLicenceNo,
-          input.armedLicenceExpiry,
-        ]
-      );
-      const guardRow = rows[0];
-      const warnings = await getSharedPhoneWarnings(
-        pool,
-        req.user.agencyId,
-        guardRow.phone_e164,
-        guardRow.id
-      );
-      return res
-        .status(201)
-        .json({ guard: mapGuardRow(guardRow, []), warnings });
+          created.phone,
+          created.id
+        );
+        return { guard: created, warnings: phoneWarnings };
+      }, pool);
+
+      return res.status(201).json({ guard, warnings });
     } catch (err) {
       if (err.code === '23505') {
         return next(
@@ -239,55 +267,86 @@ export function createGuardsRouter({ pool }) {
       const guardId = parseBody(uuidSchema, req.params.id);
       const input = parseBody(updateGuardSchema, req.body);
 
-      const { rows: existingRows } = await pool.query(
-        `SELECT * FROM guards WHERE id = $1 AND agency_id = $2`,
-        [guardId, req.user.agencyId]
-      );
-      if (existingRows.length === 0) {
-        throw httpError(404, 'GUARD_NOT_FOUND', 'Guard not found');
-      }
-      const current = existingRows[0];
+      const { guard, warnings } = await withTransaction(async (client) => {
+        const { rows: existingRows } = await client.query(
+          `SELECT * FROM guards WHERE id = $1 AND agency_id = $2 FOR UPDATE`,
+          [guardId, req.user.agencyId]
+        );
+        if (existingRows.length === 0) {
+          throw httpError(404, 'GUARD_NOT_FOUND', 'Guard not found');
+        }
+        const current = existingRows[0];
 
-      const nextPhone = input.phone ?? current.phone_e164;
-      const nextExpiry =
-        input.armedLicenceExpiry !== undefined
-          ? input.armedLicenceExpiry
-          : formatDateOnly(current.armed_licence_expiry);
-      const nextLicenceNo =
-        input.armedLicenceNo !== undefined
-          ? input.armedLicenceNo
-          : current.armed_licence_no;
+        const nextPhone = input.phone ?? current.phone_e164;
+        const nextExpiry =
+          input.armedLicenceExpiry !== undefined
+            ? input.armedLicenceExpiry
+            : formatDateOnly(current.armed_licence_expiry);
+        const nextLicenceNo =
+          input.armedLicenceNo !== undefined
+            ? input.armedLicenceNo
+            : current.armed_licence_no;
 
-      const { rows } = await pool.query(
-        `UPDATE guards
-         SET guard_code = $3,
-             name = $4,
-             phone_e164 = $5,
-             locality = $6,
-             armed_licence_no = $7,
-             armed_licence_expiry = $8,
-             updated_at = now()
-         WHERE id = $1 AND agency_id = $2
-         RETURNING *`,
-        [
-          guardId,
+        const { rows } = await client.query(
+          `UPDATE guards
+           SET guard_code = $3,
+               name = $4,
+               phone_e164 = $5,
+               locality = $6,
+               armed_licence_no = $7,
+               armed_licence_expiry = $8,
+               updated_at = now()
+           WHERE id = $1 AND agency_id = $2
+           RETURNING *`,
+          [
+            guardId,
+            req.user.agencyId,
+            input.guardCode ?? current.guard_code,
+            input.name ?? current.name,
+            nextPhone,
+            input.locality ?? current.locality,
+            nextLicenceNo,
+            nextExpiry,
+          ]
+        );
+        const updated = mapGuardRow(rows[0]);
+
+        await insertAuditEvent(client, {
+          agencyId: req.user.agencyId,
+          entityType: 'GUARD',
+          entityId: updated.id,
+          eventType: 'GUARD_UPDATED',
+          oldState: current.is_active ? 'ACTIVE' : 'INACTIVE',
+          newState: updated.isActive ? 'ACTIVE' : 'INACTIVE',
+          actorType: req.user.role,
+          actorId: req.user.id,
+          reason: `Guard ${updated.guardCode} updated`,
+          metadata: {
+            before: {
+              guardCode: current.guard_code,
+              name: current.name,
+              locality: current.locality,
+              armedLicenceExpiry: formatDateOnly(current.armed_licence_expiry),
+            },
+            after: {
+              guardCode: updated.guardCode,
+              name: updated.name,
+              locality: updated.locality,
+              armedLicenceExpiry: updated.armedLicenceExpiry,
+            },
+          },
+        });
+
+        const phoneWarnings = await getSharedPhoneWarnings(
+          client,
           req.user.agencyId,
-          input.guardCode ?? current.guard_code,
-          input.name ?? current.name,
-          nextPhone,
-          input.locality ?? current.locality,
-          nextLicenceNo,
-          nextExpiry,
-        ]
-      );
+          updated.phone,
+          guardId
+        );
+        return { guard: updated, warnings: phoneWarnings };
+      }, pool);
 
-      const warnings = await getSharedPhoneWarnings(
-        pool,
-        req.user.agencyId,
-        rows[0].phone_e164,
-        guardId
-      );
-      return res.status(200).json({ guard: mapGuardRow(rows[0]), warnings });
+      return res.status(200).json({ guard, warnings });
     } catch (err) {
       if (err.code === '23505') {
         return next(
@@ -305,17 +364,42 @@ export function createGuardsRouter({ pool }) {
   router.post('/:id/deactivate', requireCsrf, async (req, res, next) => {
     try {
       const guardId = parseBody(uuidSchema, req.params.id);
-      const { rows } = await pool.query(
-        `UPDATE guards
-         SET is_active = false, updated_at = now()
-         WHERE id = $1 AND agency_id = $2
-         RETURNING *`,
-        [guardId, req.user.agencyId]
-      );
-      if (rows.length === 0) {
-        throw httpError(404, 'GUARD_NOT_FOUND', 'Guard not found');
-      }
-      return res.status(200).json({ guard: mapGuardRow(rows[0]) });
+
+      const guard = await withTransaction(async (client) => {
+        const { rows: existingRows } = await client.query(
+          `SELECT * FROM guards WHERE id = $1 AND agency_id = $2 FOR UPDATE`,
+          [guardId, req.user.agencyId]
+        );
+        if (existingRows.length === 0) {
+          throw httpError(404, 'GUARD_NOT_FOUND', 'Guard not found');
+        }
+        const current = existingRows[0];
+
+        const { rows } = await client.query(
+          `UPDATE guards
+           SET is_active = false, updated_at = now()
+           WHERE id = $1 AND agency_id = $2
+           RETURNING *`,
+          [guardId, req.user.agencyId]
+        );
+        const deactivated = mapGuardRow(rows[0]);
+
+        await insertAuditEvent(client, {
+          agencyId: req.user.agencyId,
+          entityType: 'GUARD',
+          entityId: deactivated.id,
+          eventType: 'GUARD_DEACTIVATED',
+          oldState: current.is_active ? 'ACTIVE' : 'INACTIVE',
+          newState: 'INACTIVE',
+          actorType: req.user.role,
+          actorId: req.user.id,
+          reason: `Guard ${deactivated.guardCode} deactivated`,
+        });
+
+        return deactivated;
+      }, pool);
+
+      return res.status(200).json({ guard });
     } catch (err) {
       return next(err);
     }
@@ -330,53 +414,91 @@ export function createGuardsRouter({ pool }) {
         const siteId = parseBody(uuidSchema, req.params.siteId);
         const input = parseBody(eligibilitySchema, req.body);
 
-        const { rows: guardCheck } = await pool.query(
-          `SELECT id FROM guards WHERE id = $1 AND agency_id = $2`,
-          [guardId, req.user.agencyId]
-        );
-        if (guardCheck.length === 0) {
-          throw httpError(404, 'GUARD_NOT_FOUND', 'Guard not found');
-        }
+        const eligibility = await withTransaction(async (client) => {
+          const { rows: guardCheck } = await client.query(
+            `SELECT id, guard_code FROM guards WHERE id = $1 AND agency_id = $2`,
+            [guardId, req.user.agencyId]
+          );
+          if (guardCheck.length === 0) {
+            throw httpError(404, 'GUARD_NOT_FOUND', 'Guard not found');
+          }
 
-        const { rows: siteCheck } = await pool.query(
-          `SELECT id FROM sites WHERE id = $1 AND agency_id = $2`,
-          [siteId, req.user.agencyId]
-        );
-        if (siteCheck.length === 0) {
-          throw httpError(404, 'SITE_NOT_FOUND', 'Site not found');
-        }
+          const { rows: siteCheck } = await client.query(
+            `SELECT id, site_code FROM sites WHERE id = $1 AND agency_id = $2`,
+            [siteId, req.user.agencyId]
+          );
+          if (siteCheck.length === 0) {
+            throw httpError(404, 'SITE_NOT_FOUND', 'Site not found');
+          }
 
-        const effectiveEligible = input.isBanned ? false : input.isEligible;
-        const { rows } = await pool.query(
-          `INSERT INTO guard_site_eligibility (
-             agency_id, guard_id, site_id, is_eligible, is_banned, ban_reason, updated_at
-           )
-           VALUES ($1, $2, $3, $4, $5, $6, now())
-           ON CONFLICT (guard_id, site_id) DO UPDATE
-             SET is_eligible = EXCLUDED.is_eligible,
-                 is_banned = EXCLUDED.is_banned,
-                 ban_reason = EXCLUDED.ban_reason,
-                 updated_at = now()
-           RETURNING *`,
-          [
-            req.user.agencyId,
-            guardId,
-            siteId,
-            effectiveEligible,
-            input.isBanned,
-            input.isBanned ? input.banReason : '',
-          ]
-        );
+          const { rows: existingElig } = await client.query(
+            `SELECT is_eligible, is_banned, ban_reason
+             FROM guard_site_eligibility
+             WHERE guard_id = $1 AND site_id = $2 AND agency_id = $3
+             FOR UPDATE`,
+            [guardId, siteId, req.user.agencyId]
+          );
+          const oldState = formatEligibilityState(existingElig[0]);
 
-        return res.status(200).json({
-          eligibility: {
-            guardId: rows[0].guard_id,
-            siteId: rows[0].site_id,
-            isEligible: rows[0].is_eligible,
-            isBanned: rows[0].is_banned,
-            banReason: rows[0].ban_reason,
-          },
-        });
+          const effectiveEligible = input.isBanned ? false : input.isEligible;
+          const effectiveReason = input.isBanned ? input.banReason : '';
+
+          const { rows } = await client.query(
+            `INSERT INTO guard_site_eligibility (
+               agency_id, guard_id, site_id, is_eligible, is_banned, ban_reason, updated_at
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, now())
+             ON CONFLICT (guard_id, site_id) DO UPDATE
+               SET is_eligible = EXCLUDED.is_eligible,
+                   is_banned = EXCLUDED.is_banned,
+                   ban_reason = EXCLUDED.ban_reason,
+                   updated_at = now()
+             RETURNING *`,
+            [
+              req.user.agencyId,
+              guardId,
+              siteId,
+              effectiveEligible,
+              input.isBanned,
+              effectiveReason,
+            ]
+          );
+          const saved = rows[0];
+          const newState = formatEligibilityState(saved);
+
+          await insertAuditEvent(client, {
+            agencyId: req.user.agencyId,
+            entityType: 'ELIGIBILITY',
+            entityId: guardId,
+            eventType: 'ELIGIBILITY_UPDATED',
+            oldState,
+            newState,
+            actorType: req.user.role,
+            actorId: req.user.id,
+            reason:
+              effectiveReason ||
+              `Eligibility for ${guardCheck[0].guard_code} at ${siteCheck[0].site_code} set to ${newState}`,
+            metadata: {
+              guardId,
+              siteId,
+              guardCode: guardCheck[0].guard_code,
+              siteCode: siteCheck[0].site_code,
+              isEligible: saved.is_eligible,
+              isBanned: saved.is_banned,
+              banReason: saved.ban_reason,
+            },
+          });
+
+          return {
+            guardId: saved.guard_id,
+            siteId: saved.site_id,
+            isEligible: saved.is_eligible,
+            isBanned: saved.is_banned,
+            banReason: saved.ban_reason,
+          };
+        }, pool);
+
+        return res.status(200).json({ eligibility });
       } catch (err) {
         return next(err);
       }
