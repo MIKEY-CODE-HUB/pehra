@@ -1,6 +1,6 @@
 # Pehra
 
-**Status:** Planning only. No features implemented. *(Zero agency interviews, zero code, zero tests as of 30 December 2026.)*
+**Status:** Foundation setup complete (server, client, PostgreSQL migrations, `/health` check). No business features implemented yet. *(Zero agency interviews as of 30 December 2026.)*
 
 ## What Pehra Is
 Pehra is a shift-attendance recovery and verification tool for small-to-mid Indian security-guard agencies (150–500 guards) `[CONFIRMED]`. Its one job is to get an at-risk or no-show post filled fast and leave an attendance record nobody can quietly rewrite `[CONFIRMED]` — where guards reply to numbered WhatsApp prompts as convenience, only an authorised supervisor sets `ON_SHIFT`, and the target "20 minutes" measures `AT_RISK` to an accepted replacement (not physical arrival at the post). Month-end outputs cover attendance reconciliation counts/hours and client SLA reporting, with zero payroll disbursement or PF/ESI math `[CONFIRMED]`.
@@ -32,3 +32,20 @@ We have conducted **zero field interviews** so far: we do not yet know whether 1
 | [docs/DECISIONS.md](./docs/DECISIONS.md) | Architecture and product decision log (`D01`–`D10`) |
 | [docs/ROADMAP.md](./docs/ROADMAP.md) | V1 DoD, 60-second demo script, Week 0 discovery, 4-week plan, cut order, kill risks, verdict |
 | [docs/PROGRESS.md](./docs/PROGRESS.md) | Dated status ledger, evidence, untested items, open questions, smallest next action |
+
+## Verified Local Setup
+
+```bash
+cp .env.example .env
+createdb -h 127.0.0.1 pehra_dev
+createdb -h 127.0.0.1 pehra_test
+
+cd server && npm install && npm run migrate
+npm test && npm run lint && npm run format:check
+npm run dev
+
+# In a second terminal:
+cd client && npm install
+npm test && npm run lint && npm run format:check && npm run build
+npm run dev
+```

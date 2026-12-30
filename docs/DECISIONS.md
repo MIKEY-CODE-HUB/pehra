@@ -81,7 +81,7 @@
 ### D07 — React + Vite, Node + Express, PostgreSQL, Plain SQL (`pg`)
 - **Date:** 30 December 2026
 - **Owner:** Harshit Shukla
-- **Status:** `Proposed` (`[SUGGESTED]`)
+- **Status:** `Accepted` (Phase 1 implementation baseline)
 - **Context:** Solo developer has ~1 month for V1, a low hosting budget, and must understand and explain all code, especially atomic locking and audit integrity.
 - **Options:** (1) React + Vite + Node/Express + PostgreSQL (`pg`); (2) Next.js + Prisma; (3) Django + React.
 - **Choice:** Option 1 (see [TECH_STACK.md](./TECH_STACK.md) matrices).

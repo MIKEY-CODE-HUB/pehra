@@ -1,0 +1,12 @@
+-- Phase 1 Foundation: server-side session storage table (connect-pg-simple)
+-- No business tables are created in this foundation migration.
+
+CREATE TABLE IF NOT EXISTS user_sessions (
+  sid VARCHAR NOT NULL COLLATE "default",
+  sess JSON NOT NULL,
+  expire TIMESTAMP(6) NOT NULL,
+  CONSTRAINT user_sessions_pkey PRIMARY KEY (sid)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_sessions_expire
+  ON user_sessions (expire);
