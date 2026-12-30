@@ -12,8 +12,8 @@
 | 1 | **Interface** | Decision (`Proposed`) | React 19 + Vite 8 SPA (TypeScript `[SUGGESTED]`) | F01, F02, F08–F20, N01, N09 |
 | 2 | **Backend** | Decision (`Proposed`) | Node.js 26 LTS + Express 5 (TypeScript `[SUGGESTED]`) | F01–F17, N02–N08, N12 |
 | 3 | **Database access** | Decision (`Proposed`) | Parameterized SQL via `node-postgres` (`pg` v8.x) + plain SQL migrations | F10–F15, N02, N05, N06, N11 |
-| 4 | **Database** | Decision (`Proposed`) | PostgreSQL 19 (single relational DB, `TIMESTAMPTZ` UTC) | F01–F18, N04–N07, N10, N11 |
-| 5 | **Identity and access** | Decision (`Proposed`) | Email/phone + password (`scrypt`/`argon2id`) + signed `HttpOnly` JWT/session + server RBAC | F03, N07, N08 |
+| 4 | **Database** | Decision (`Proposed`) | PostgreSQL (verified local `16.15`; upstream `19`) | F01–F18, N04–N07, N10, N11 |
+| 5 | **Identity and access** | Decision (`Proposed`) | Email + password (`bcryptjs`) + server-side sessions (`express-session` + `connect-pg-simple`), `httpOnly`/`sameSite` cookies + CSRF token | F03, N07, N08 |
 | 6 | **Scheduler** | Decision (`Proposed`) | PostgreSQL `jobs` table + `SELECT FOR UPDATE SKIP LOCKED` worker loop | F04, F07, F11, N03 |
 | 7 | **Messaging** | Decision (`Proposed`) | `WhatsAppAdapter` interface: Local Simulator (`F17`) first; Meta Cloud API direct second | F04–F06, F11, F13, F17, N13 |
 | 8 | **Storage** | Deferral | None in V1 (CSV exports streamed in-memory; no binary photos/selfies) | F15, F16 |
@@ -41,7 +41,7 @@
 ### 2.2 Backend: Node + Express vs Django
 - **Requirement IDs:** `F03`–`F17`, `N02`, `N04`, `N05`, `N06`, `N12`
 - **Alternatives:** (a) Node.js 26 LTS + Express 5 (`[SUGGESTED]`), (b) Python + Django 6.1, (c) Next.js Route Handlers.
-- **Pros of Node + Express:** Shared TypeScript language across frontend, domain state machine, and backend; zero framework magic hiding SQL transaction boundaries; trivial to embed or run a sibling scheduler loop on the same codebase.
+- **Pros of Node + Express:** Shared TypeScript/JavaScript language across frontend, domain state machine, and backend; zero framework magic hiding SQL transaction boundaries; trivial to embed or run a sibling scheduler loop on the same codebase. *(Local verified runtime: Node.js `v22.19.0`, PostgreSQL `16.15`.)*
 - **Cons of Node + Express:** No built-in admin UI or ORM auth scaffolding (must write auth, Zod validation, and CRUD endpoints explicitly); Express 5 requires deliberate async error middleware.
 - **Complexity & Maintenance:** Minimal — every route, middleware, and SQL transaction is visible in plain TypeScript files.
 - **Limitations:** Single Node event loop must not run CPU-heavy work (ranking 500 guards takes `< 5 ms` in memory/SQL, well within bounds).

@@ -103,8 +103,8 @@ Language: **Roman-script Hinglish** `[CONFIRMED, Q3 default]`. Variables inside 
 - **Actor:** `OWNER`
 - **Trigger:** Owner submits create/update/deactivate form in desktop web UI.
 - **Visible Result:** Updated site list, guard roster profile, eligibility matrix, licence expiry badge, or ban flag persisted and visible immediately.
-- **Success Case:** Creating a guard with unique `guard_code`, valid phone, locality coordinates `[SUGGESTED]`, armed-licence number/expiry (if armed), and site eligibility saves to PostgreSQL and writes an audit event.
-- **Failure Case:** Duplicate `guard_code`, invalid phone format, missing locality, or `licence_expiry < today` on an armed-eligible assignment is **rejected with `422`**; UI shows field-level error; **nothing is written to `guards` or `guard_site_eligibility`**. Deactivating a guard never deletes historical assignments.
+- **Success Case:** Creating a guard with unique `guard_code`, valid Indian phone (`+91` / 10-digit), optional locality/coordinates `[SUGGESTED]`, optional armed-licence number/expiry, and site eligibility saves to PostgreSQL and writes an audit event (shared phones are permitted and return a non-blocking duplicate-phone warning).
+- **Failure Case:** Duplicate `guard_code`, missing required fields (`guard_code`, `name`, `phone`), invalid Indian phone format, or invalid/past `licence_expiry` when supplied is **rejected with `422`**; UI shows field-level error and preserves the draft form; **nothing is written to `guards` or `guard_site_eligibility`**. Deactivating a guard never deletes historical assignments.
 - **Acceptance Criteria:**
   - *Given* an authenticated `OWNER` for Agency A, *when* they mark Guard G banned from Site S, *then* G is excluded from `F10` replacement candidates for Site S and the ban is logged.
 - **What breaks without it:** Every downstream workflow (prompts, eligibility filters, replacement ranking, reconciliation) lacks valid entities.
@@ -125,7 +125,7 @@ Language: **Roman-script Hinglish** `[CONFIRMED, Q3 default]`. Variables inside 
 - **Actor:** `OWNER`, `SUPERVISOR`
 - **Trigger:** User submits credentials to sign in, or calls any protected API endpoint.
 - **Visible Result:** Signed-in user lands on Supervisor Home (`SUPERVISOR`) or Owner Morning View (`OWNER`) scoped strictly to permitted agency/sites.
-- **Success Case:** Valid credentials issue an authenticated session/JWT (`agency_id`, `role`, `user_id`); `SUPERVISOR` queries filter by `supervisor_sites`.
+- **Success Case:** Valid credentials establish a PostgreSQL-backed `httpOnly` + `sameSite` session (`agency_id`, `role`, `user_id`) and CSRF token; `SUPERVISOR` queries filter by `supervisor_sites`.
 - **Failure Case:** Invalid credentials return `401`; expired session redirects to sign-in; `SUPERVISOR` requesting an unassigned site or another agency's resource is **rejected with `403`**; UI shows "Access denied"; **no data from that site/agency is returned or modified**.
 - **Acceptance Criteria:**
   - *Given* Supervisor S1 assigned only to Site A, *when* S1 requests `/api/supervisor/today?siteId=siteB` or `/api/reconciliation`, *then* the API returns `403 Forbidden`.
@@ -179,7 +179,7 @@ Language: **Roman-script Hinglish** `[CONFIRMED, Q3 default]`. Variables inside 
 - **Tag:** `[CONFIRMED]` | **MoSCoW:** Must
 - **Actor:** `SUPERVISOR`
 - **Trigger:** Supervisor opens mobile-web home or taps refresh.
-- **Visible Result:** Summary counts (Confirmed, Pending, At-Risk) plus urgent red `AT_RISK` cards with 3 actions (`Call`, `Find replacement`, `Mark present`) and pending list.
+- **Visible Result:** Summary counts (`Present`, `Confirmed`, `Pending`, `At-Risk`) plus urgent red `AT_RISK` cards first with `Call` and `Mark present` actions (and `Find replacement` only once F10/F11 are built) plus pending/confirmed lists.
 - **Success Case:** Returns assigned-site slots for the active shift window within `< 3s` (N01), usable on `360px` screens with text/icon status badges (never colour-only).
 - **Failure Case:** If API/network fails or returns `5xx`/`401`, **UI displays an explicit failure banner with Retry — never `0 At-Risk` or blank empty-state copy**.
 - **Acceptance Criteria:**

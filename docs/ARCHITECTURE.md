@@ -11,7 +11,7 @@ Pehra uses a single deployable Node.js backend (API + in-process/worker DB job r
 
 ```mermaid
 flowchart LR
-    Sup["Supervisor / Owner Browser (React + Vite)"] -->|"HTTPS JSON + JWT / Session Cookie + X-Request-Id"| Api["Node + Express API (RBAC + Tenant Scope)"]
+    Sup["Supervisor / Owner Browser (React + Vite)"] -->|"HTTPS JSON + Session Cookie (httpOnly, sameSite) + X-CSRF-Token + X-Request-Id"| Api["Node + Express API (RBAC + Tenant Scope)"]
     Guard["Guard Phone (WhatsApp)"] -->|"Webhook HTTPS + X-Hub-Signature-256"| Wa["WhatsApp Cloud API / Dev Simulator"]
     Wa <-->|"WhatsAppAdapter Interface (Messages + Status)"| Api
     Api -->|"Parameterized SQL + Transactions (App DB Role: NO UPDATE/DELETE on audit)"| Db["PostgreSQL 19"]
@@ -20,7 +20,7 @@ flowchart LR
 ```
 
 ### Connection Boundaries & Permissions
-1. **Browser → Express API:** Authenticated HTTPS (`Authorization: Bearer` or `HttpOnly` cookie `[SUGGESTED]`). Unauthenticated requests fail with `401`. Every query binds `agency_id = req.user.agency_id`; `SUPERVISOR` routes additionally bind `site_id IN (supervisor_sites)`. Mutating requests carry `X-Request-Id` (`UUID`) for retry idempotency.
+1. **Browser → Express API:** Authenticated HTTPS via server-side PostgreSQL session cookie (`express-session` + `connect-pg-simple`, `httpOnly`, `sameSite=lax`) plus CSRF token (`X-CSRF-Token`) on state-changing requests. Unauthenticated requests fail with `401`. Every query binds `agency_id = req.user.agency_id`; `SUPERVISOR` routes additionally bind `site_id IN (supervisor_sites)`. Mutating requests carry `X-Request-Id` (`UUID`) for retry idempotency.
 2. **Meta WhatsApp / Dev Simulator → Express Webhook:** Unauthenticated by user session, strictly verified by `X-Hub-Signature-256` HMAC using `WHATSAPP_APP_SECRET` (`401` on mismatch). Simulator routes exist only when `NODE_ENV !== 'production'` and `ENABLE_WA_SIMULATOR === 'true'`.
 3. **Express API & Scheduler → PostgreSQL:** Connects as application DB role (`pehra_app`) with `SELECT, INSERT, UPDATE` on operational tables, and **`SELECT, INSERT` ONLY** on `attendance_events` (`REVOKE UPDATE, DELETE`).
 4. **Express API / Scheduler → WhatsApp Adapter:** Outbound calls use `WHATSAPP_ACCESS_TOKEN` from environment variables only; phone numbers are masked before logging.
@@ -75,7 +75,7 @@ Keeping **Shift Slot**, **Assignment**, **Offer**, and **Verification** separate
 | Entity | From | Event | Actor | Guard Condition | To |
 |---|---|---|---|---|---|
 | Assignment | `SCHEDULED` | `SEND_PROMPT` | Scheduler | `now >= prompt_at`, slot not `CLOSED` | `PROMPTED` |
-| Assignment | `SCHEDULED` | `SUPERVISOR_MARK_PRESENT` | `SUPERVISOR` / `OWNER` | Assigned site, month unlocked, reason given | `ON_SHIFT` (`VERIFIED`) |
+| Assignment | `SCHEDULED` | `SUPERVISOR_MARK_PRESENT` | `SUPERVISOR` / `OWNER` | Assigned site, month unlocked (default reason recorded if omitted) | `ON_SHIFT` (`VERIFIED`) |
 | Assignment | `PROMPTED` | `GUARD_YES` | Guard (Webhook) | Valid `1`/YES intent before replacement | `CONFIRMED` |
 | Assignment | `PROMPTED` | `GUARD_LEAVE` | Guard (Webhook) | Valid `2`/LEAVE intent | `LEAVE_REPORTED` |
 | Assignment | `CONFIRMED` | `GUARD_LEAVE` | Guard (Webhook) | Guard cancels before `ON_SHIFT` | `LEAVE_REPORTED` |
@@ -172,8 +172,8 @@ Never-again commitments: supervisor never keeps a paper tally, scrolls WhatsApp 
 1. **Loading State:** Displays top site-filter header + date, 3 skeleton count chips (`Confirmed`, `Pending`, `At-Risk`), and 3 pulsing placeholder card outlines with text `"Loading today's shifts..."`. Never renders `0` counts while loading.
 2. **Success State:**
    - Top bar: Active site selector (`All assigned sites` / specific site), `Last updated HH:MM IST` + explicit `Refresh` button.
-   - Three summary pills with text labels + icons (never colour-only): `Confirmed (N)`, `Pending (N)`, `At-Risk (N)`.
-   - Red `AT_RISK` cards pinned at top, each showing: Guard name & code, Site, Shift `HH:MM–HH:MM`, Status badge (`AT RISK — No confirmation` / `LEAVE — Tabiyat`), and 3 tap targets: `Call` (`tel:` link), `Find replacement`, and `Mark present` (`<= 2` taps from Home, N09).
+   - Three summary pills with text labels + icons (never colour-only): `Present (N)`, `Confirmed (N)`, `Pending (N)`, `At-Risk (N)`.
+   - Red `AT_RISK` cards pinned at top, each showing: Guard name & code, Site, Shift `HH:MM–HH:MM`, Status badge (`AT RISK — No confirmation` / `LEAVE — Tabiyat`), and tap targets: `Call` (`tel:` link) and `Mark present` (`<= 2` taps from Home, N09). *(Note: `Find replacement` is omitted until the replacement engine phase is built — no fake buttons.)*
    - Pending & Confirmed collapsible sections below.
 3. **Empty State:** Shown **only** when HTTP `200 OK` returns `slots.length === 0` for the active window: displays neutral info card `"No shifts scheduled for your assigned sites in this window"` + `Refresh` button + `"Contact owner if roster is missing"`.
 4. **Failure State:** Shown on any network error, timeout, `401`, `403`, or `5xx`: displays high-contrast warning banner `"Could not load shift status — live data unavailable. Do NOT assume 0 At-Risk."` with explicit `Retry` button (and `Sign in again` on `401`). **Count pills show `--`, never `0`.**
@@ -210,7 +210,7 @@ Never-again commitments: supervisor never keeps a paper tally, scrolls WhatsApp 
 
 ### 7.2 Trace 2: Supervisor Marks Present (`Browser → API → DB → Browser`)
 1. Supervisor taps `Mark present` on Home card; browser generates `X-Request-Id: <uuid>` and sends `POST /api/assignments/:id/confirm`.
-2. API validates JWT/session (`401`), verifies `agency_id` and `supervisor_sites` (`403`), checks `X-Request-Id` in `attendance_events.request_id` (if already committed, returns saved `200 OK` payload immediately).
+2. API validates session cookie (`401`) and CSRF token (`403`), verifies `agency_id` and `supervisor_sites` (`403`), checks `X-Request-Id` in `attendance_events.request_id` (if already committed, returns stored `response_snapshot_json` `200 OK` immediately).
 3. Inside SQL transaction: lock assignment & slot (`FOR UPDATE`), check month not in `month_locks` (`409`), validate transition `-> ON_SHIFT` via `stateMachine`, update `assignments` (`status = 'ON_SHIFT'`, `verification = 'VERIFIED'`, `confirmed_at = now()`), update `shift_slots.status = 'COVERED'`, insert `attendance_events` (`request_id`), commit, return `200 OK`.
 4. **Failed save vs Lost reply:**
    - *Failed save:* Audit insert fails or month is locked → full rollback (`N06`), API returns `500` or `409`, browser shows failure banner and card stays `AT_RISK`.
@@ -225,17 +225,17 @@ All timestamps stored as `TIMESTAMPTZ` (UTC). Guards and sites are **never hard-
 | # | Table | Keys & Core Fields | Uniqueness & Foreign Keys | Deletion & Privacy Rules |
 |---|---|---|---|---|
 | 1 | `agencies` | **PK** `id` (`uuid`); req: `name`, `timezone` (`'Asia/Kolkata'`), `prompt_lead_minutes`, `max_weekly_hours`, `min_rest_hours`, `created_at` | `UNIQUE(name)` | Never hard-deleted while child rows exist. Scopes all tenant data. |
-| 2 | `users` | **PK** `id`; req: `agency_id`, `role` (`OWNER`/`SUPERVISOR`), `name`, `phone_e164`, `password_hash`, `is_active`; opt: `email`, `last_login_at` | `UNIQUE(agency_id, phone_e164)`; FK `agency_id → agencies(id)` | Soft-deactivate (`is_active=false`). `password_hash` never returned in API. |
+| 2 | `users` | **PK** `id`; req: `agency_id`, `role` (`OWNER`/`SUPERVISOR`), `name`, `email`, `password_hash`, `is_active`; opt: `phone_e164`, `last_login_at` | `UNIQUE(email)` + `UNIQUE(agency_id, phone_e164) WHERE phone_e164 IS NOT NULL`; FK `agency_id → agencies(id)` | Soft-deactivate (`is_active=false`). `password_hash` never returned in API. |
 | 3 | `supervisor_sites` | **PK** `(user_id, site_id)`; req: `agency_id`, `assigned_at` | FKs `agency_id`, `user_id → users(id)`, `site_id → sites(id)` | Hard delete allowed when unassigning supervisor; history remains on `attendance_events`. |
 | 4 | `sites` | **PK** `id`; req: `agency_id`, `site_code`, `name`, `requires_armed_licence`, `prompt_lead_minutes`, `is_active`; opt: `lat`, `lng`, `address` | `UNIQUE(agency_id, site_code)`; FK `agency_id` | Deactivate only (`is_active=false`). Client SLA exports scoped to single `site_id`. |
-| 5 | `guards` | **PK** `id`; req: `agency_id`, `guard_code`, `name`, `phone_e164`, `whatsapp_opt_in`, `cost_band`, `is_active`; opt: `home_lat`, `home_lng`, `armed_licence_no`, `armed_licence_expiry` | `UNIQUE(agency_id, guard_code)`; FK `agency_id`. *(Phone NOT unique — shared phones allowed!)* | Deactivate only (`is_active=false`). `phone_e164` masked in logs; excluded from client SLA. |
+| 5 | `guards` | **PK** `id`; req: `agency_id`, `guard_code`, `name`, `phone_e164`, `whatsapp_opt_in`, `cost_band`, `is_active`; opt: `locality`, `home_lat`, `home_lng`, `armed_licence_no`, `armed_licence_expiry` | `UNIQUE(agency_id, guard_code)`; FK `agency_id`. *(Phone NOT unique — shared phones allowed; duplicate phone triggers API warning!)* | Deactivate only (`is_active=false`). `phone_e164` masked in logs; excluded from client SLA. |
 | 6 | `guard_site_eligibility` | **PK** `(guard_id, site_id)`; req: `agency_id`, `is_eligible`, `is_banned`, `updated_at`; opt: `ban_reason` | FKs `agency_id`, `guard_id → guards`, `site_id → sites` | Soft flag (`is_eligible=false` / `is_banned=true`); changes audited. |
 | 7 | `shift_slots` | **PK** `id`; req: `agency_id`, `site_id`, `shift_date` (IST date), `shift_bucket` (`DAY`/`NIGHT`), `start_at`, `end_at`, `status`, `created_at` | `UNIQUE(agency_id, site_id, shift_date, start_at, slot_label)` (`slot_label` req); FKs `agency_id`, `site_id` | Never deleted after prompts/assignments exist; cancel via status `CLOSED`. |
 | 8 | `assignments` | **PK** `id`; req: `agency_id`, `shift_slot_id`, `guard_id`, `status`, `verification`, `is_active_for_slot`, `assigned_at`; opt: `confirmed_at`, `checked_out_at`, `guard_checkout_reported_at`, `replacement_for_id` | **Partial UNIQUE `(shift_slot_id) WHERE is_active_for_slot = true`**; FKs `agency_id`, `shift_slot_id`, `guard_id` | Never deleted; superseded rows set `status='REPLACED', is_active_for_slot=false`. |
 | 9 | `offers` | **PK** `id`; req: `agency_id`, `shift_slot_id`, `guard_id`, `rank_position`, `status`, `sent_at`, `expires_at`; opt: `responded_at`, `rank_reasons_json`, `skip_rank_reason` | **Partial UNIQUE `(shift_slot_id) WHERE status = 'SENT'`** (Q2 one-at-a-time) + **Partial UNIQUE `(guard_id) WHERE status = 'SENT'`**; FKs `agency_id`, `shift_slot_id`, `guard_id` | Never deleted; transitions to terminal status. |
 | 10 | `leaves` | **PK** `id`; req: `agency_id`, `guard_id`, `start_at`, `end_at`, `reason_code`, `source` (`WHATSAPP`/`SUPERVISOR`), `created_at`; opt: `assignment_id` | FKs `agency_id`, `guard_id`, `assignment_id` | Never deleted; cancel via `status` if needed. |
 | 11 | `messages` | **PK** `id`; req: `agency_id`, `direction` (`IN`/`OUT`), `phone_e164`, `template_key`, `body_redacted`, `delivery_status`, `created_at`; opt: `provider_message_id`, `guard_id`, `assignment_id`, `offer_id` | **`UNIQUE(provider_message_id) WHERE provider_message_id IS NOT NULL`**; FKs `agency_id`, `guard_id` | Never deleted; `phone_e164` restricted to `OWNER`/admin diagnostics and masked in logs. |
-| 12 | `attendance_events` | **PK** `id` (`bigserial`); req: `agency_id`, `entity_type`, `entity_id`, `event_type`, `old_state`, `new_state`, `actor_type`, `occurred_at`; opt: `actor_id`, `reason`, `request_id`, `metadata_json` | **`UNIQUE(agency_id, request_id) WHERE request_id IS NOT NULL`**; FK `agency_id` | **Append-only.** `REVOKE UPDATE, DELETE` from app DB role (N11). |
+| 12 | `attendance_events` | **PK** `id` (`bigserial`); req: `agency_id`, `entity_type`, `entity_id`, `event_type`, `old_state`, `new_state`, `actor_type`, `occurred_at`; opt: `actor_id`, `reason`, `request_id`, `response_snapshot_json`, `metadata_json` | **`UNIQUE(agency_id, request_id) WHERE request_id IS NOT NULL`**; FK `agency_id` | **Append-only.** `REVOKE UPDATE, DELETE` from app DB role (N11) + DB trigger backup guard. |
 | 13 | `month_locks` | **PK** `id`; req: `agency_id`, `year_month` (`YYYY-MM`), `locked_by`, `locked_at` | `UNIQUE(agency_id, year_month)`; FKs `agency_id`, `locked_by → users` | Never deleted in V1; corrections go to `adjustments`. |
 | 14 | `adjustments` | **PK** `id`; req: `agency_id`, `year_month`, `assignment_id`, `guard_id`, `site_id`, `delta_verified_shifts`, `delta_verified_minutes`, `reason`, `created_by`, `created_at` | FKs `agency_id`, `assignment_id`, `guard_id`, `site_id`, `created_by → users` | Append-only; never updated or deleted. |
 | 15 | `jobs` | **PK** `id`; req: `agency_id`, `job_type`, `entity_id`, `run_at`, `status` (`PENDING`/`RUNNING`/`DONE`/`FAILED`/`CANCELLED`), `attempts`, `created_at`; opt: `last_error`, `locked_at` | `UNIQUE(job_type, entity_id) WHERE status IN ('PENDING','RUNNING')`; FK `agency_id` | Prune old `DONE` jobs only after retention window; never store PII in `last_error`. |
@@ -282,8 +282,8 @@ All error responses follow `{ "error": { "code": "...", "message": "...", "detai
 |---|---|---|---|
 | `POST /api/webhooks/whatsapp` | Meta webhook JSON + `X-Hub-Signature-256` | `200` `{ received: true, idempotent: bool }` | `401` bad HMAC; `422` malformed payload (`403/404/409` not returned to Meta — handled internally) |
 | `POST /api/dev/simulator/inbound` | `{ fromPhone, body, providerMessageId? }` | `200` `{ processed: true, replyMessages: [...] }` | `404` in production (`ENABLE_WA_SIMULATOR !== 'true'`); `422` empty phone/body; `409` conflict state |
-| `GET /api/supervisor/today` | Query: `?siteId=&date=` | `200` `{ counts: {confirmed,pending,atRisk}, slots: [...] }` | `401` no session; `403` unassigned `siteId`; `404` unknown `siteId`; `422` bad date |
-| `POST /api/assignments/:id/confirm` | Header `X-Request-Id`; Body `{ action: 'PRESENT'|'NO_SHOW', reason? }` | `200` `{ assignment, slot, auditId }` | `401` unauth; `403` unassigned site; `404` missing assignment; `409` locked month / invalid state; `422` missing reason on override/`NO_SHOW` |
+| `GET /api/supervisor/today` | Query: `?siteId=&date=` | `200` `{ counts: {present,confirmed,pending,atRisk}, slots: [...] }` | `401` no session; `403` unassigned `siteId`; `404` unknown `siteId`; `422` bad date |
+| `POST /api/assignments/:id/confirm` | Header `X-Request-Id` + `X-CSRF-Token`; Body `{ action: 'PRESENT'|'NO_SHOW', reason? }` | `200` `{ assignment, slot, auditId }` | `401` unauth; `403` unassigned site / bad CSRF; `404` missing assignment; `409` locked month / invalid state; `422` missing reason on `NO_SHOW` |
 | `GET /api/slots/:id/candidates` | Path: `:id` (`slot_id`) | `200` `{ slot, activeOffer?, candidates: [...], excludedSummary }` | `401` unauth; `403` unassigned site; `404` slot missing; `409` slot `CLOSED`; `422` invalid UUID |
 | `POST /api/slots/:id/offers` | Header `X-Request-Id`; Body `{ guardId, skipRankReason? }` | `201` `{ offer, expiresAt }` | `401` unauth; `403` unassigned site; `404` slot/guard missing; `409` active `SENT` offer exists / slot covered; `422` guard ineligible or missing `skipRankReason` |
 | `POST /api/assignments/:id/checkout` | Header `X-Request-Id`; Body `{ reason? }` | `200` `{ assignment, slot }` | `401` unauth; `403` unassigned site; `404` missing; `409` not `ON_SHIFT` / locked month; `422` invalid body |

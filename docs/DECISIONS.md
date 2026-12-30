@@ -123,3 +123,15 @@
 - **Choice:** Option 2 — manual `Refresh` + 30s polling (plus immediate refetch after any supervisor action).
 - **Drawback (Explicit Delay Stated):** Allows up to **30 seconds of staleness** on an urgent `AT_RISK` or offer-acceptance screen between automatic polls if the supervisor does not tap `Refresh` (e.g., a guard accepts via WhatsApp at `t=0s`, and the Supervisor Home still displays `Offer pending` for up to 30 seconds).
 - **Review Trigger:** Pilot supervisors complain about missing immediate offer acceptances or calling a guard who already accepted within that 30-second window.
+
+---
+
+### D11 — Two-Tap `Mark Present` Allows Default Audit Reason Across All Pre-Shift States
+- **Date:** 30 December 2026
+- **Owner:** Harshit Shukla
+- **Status:** `Accepted` (Phase 0 contradiction fix)
+- **Context:** `ARCHITECTURE.md` §4.2 previously required a user-supplied reason for `SCHEDULED -> ON_SHIFT`, which contradicted `N09` (`Mark present` in `<= 2` taps) when a guard had not replied yet or arrived directly at the post.
+- **Options:** (1) Force supervisor to type a reason whenever assignment is `SCHEDULED`; (2) Allow optional `reason` on `PRESENT` across `SCHEDULED`, `PROMPTED`, `CONFIRMED`, `NO_REPLY`, and `AT_RISK` (recording a default `"Supervisor confirmed presence"` audit reason when omitted), while keeping `reason` mandatory on `NO_SHOW` and exception overrides.
+- **Choice:** Option 2 — keep `Mark present` at `<= 2` taps for every non-terminal pre-shift state while still recording a complete audit row.
+- **Drawback:** Supervisors can tap `Mark present` on a `SCHEDULED` guard without explaining why the guard skipped WhatsApp confirmation.
+- **Review Trigger:** Audit reviews show supervisors abusing 2-tap `Mark present` on `SCHEDULED` shifts to bypass WhatsApp prompts.
