@@ -1,7 +1,7 @@
 # Roadmap & Reality Check — Pehra
 
 > Owner file for V1 definition of done, demo script, Week 0 discovery, 4-week solo build plan, cut order, failure risks, excellence bar, and project verdict.
-> **Current status:** Planning only. Zero agency interviews, zero code, zero tests.
+> **Current status (30 December 2026):** Foundation + 2 core slices implemented (`F01` partial, `F03` partial, `F08` partial, `F09` partial, `F12` partial) with `16` server tests and `3` client SSR tests passing. **Zero agency interviews (`0/3` Week 0);** `F02`, WhatsApp flow (`F04`–`F07`, `F17`), replacement engine (`F10`–`F11`), and reconciliation/SLA reports (`F13`–`F16`, `F18`–`F20`) are not started.
 
 ---
 

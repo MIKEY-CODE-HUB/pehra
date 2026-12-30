@@ -15,7 +15,8 @@ import {
 } from '../middleware.js';
 
 const optionalExpirySchema = z
-  .union([z.string().trim(), z.null(), z.undefined()])
+  .union([z.string().trim(), z.null()])
+  .optional()
   .transform((val, ctx) => {
     if (!val) return null;
     if (!isValidCalendarDate(val)) {

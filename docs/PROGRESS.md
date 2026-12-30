@@ -1,7 +1,38 @@
 # Progress Log — Pehra
 
 > Chronological ledger of completed work, observed evidence, untested items, open questions, and next actions.
-> **Baseline truth:** As of **30 December 2026**, there are **zero agency interviews, zero lines of application code, and zero automated tests**.
+> **Current truth (30 December 2026):** Foundation + 2 core slices (`Sites & Guards`, `Supervisor Today + Mark Present`) implemented with PostgreSQL + automated tests (`16` server, `3` client). **Zero agency interviews conducted (`0/3`).**
+
+---
+
+## 2026-12-30 — Phase 1–3 Implementation (Foundation, Sites/Guards, Supervisor Today & Mark Present)
+
+### Completed (and Partial Feature Status)
+- **Foundation:** `server/` (Express 5 + `pg` + Zod + `express-session` + `connect-pg-simple` + `bcryptjs`), `client/` (React 19 + Vite 8 + React Router), numbered SQL migrations (`001`–`003`), separate `pehra_dev` and `pehra_test` PostgreSQL DBs, ESLint + Prettier configs, `GET /health` DB check (`D07` marked `Accepted`).
+- **F01 (partial):** Owner creates, edits, lists, and deactivates sites and guards, and sets site eligibility / client bans with server-side Indian phone validation (`+91`), non-past armed licence date checks, shared-phone non-blocking warnings, draft preservation on error, and 360px layout. *Partial because master-data edits do not yet write `attendance_events` audit rows.*
+- **F03 (partial):** Seeded owner & supervisor login with `bcryptjs` hashes from env vars, PostgreSQL server-side sessions (`httpOnly`, `sameSite=lax`), per-session `X-CSRF-Token` validation, in-memory login rate-limiter (`429` after 5 failures), role checks, and supervisor site scoping. *Partial because supervisor-to-site assignment has no UI yet (seeded only).*
+- **F08 (partial):** Supervisor Today view (`GET /api/supervisor/today`) showing `Present`, `Confirmed`, `Pending`, `At-Risk` counts (never `0` on error — shows `--` + Retry), `AT_RISK` cards pinned first, `Asia/Kolkata` formatting including night shifts crossing midnight, and `Call` + `Mark present`. *Partial because refresh is manual only (no 30s auto-polling `D10` yet) and `Find replacement` is not built.*
+- **F09 (partial):** `POST /api/assignments/:id/confirm` (`<= 2` taps in UI) transitions `SCHEDULED`/`PROMPTED`/`CONFIRMED`/`NO_REPLY`/`AT_RISK` to `ON_SHIFT` (`VERIFIED`) and slot to `COVERED` inside one transaction (`409` on unlisted transitions or concurrent double-confirm). *Partial because `Mark No-Show` / reject UI/endpoint is not built yet.*
+- **F12 (partial):** Append-only `attendance_events` table protected by PostgreSQL `BEFORE UPDATE OR DELETE` trigger (`prevent_attendance_events_mutation`), `X-Request-Id` idempotent replay (`response_snapshot_json`), rollback on audit failure, and `GET /api/assignments/:id/audit`. *Partial because only attendance confirmation writes audit rows so far.*
+- **Not started:** `F02` (Roster CSV/grid), `F04`–`F07` (WhatsApp prompts/parser/leave/timers), `F10`–`F11` (Replacement ranking & offers), `F13`–`F20` (Check-out, EOD exceptions, Reconciliation/Lock, SLA, Simulator, Profiles, Leaderboard, Drag-and-drop).
+
+### Evidence
+- Migrations & runner: [server/migrations/001_foundation.sql](../server/migrations/001_foundation.sql), [002_sites_guards.sql](../server/migrations/002_sites_guards.sql), [003_shifts_attendance.sql](../server/migrations/003_shifts_attendance.sql), [server/src/db/migrate.js](../server/src/db/migrate.js), [server/src/db/seed.js](../server/src/db/seed.js)
+- Backend implementation: [server/src/app.js](../server/src/app.js), [server/src/domain/state-machine.js](../server/src/domain/state-machine.js), [server/src/services/attendance.js](../server/src/services/attendance.js), [server/src/http/routes/auth.js](../server/src/http/routes/auth.js), [sites.js](../server/src/http/routes/sites.js), [guards.js](../server/src/http/routes/guards.js), [supervisor.js](../server/src/http/routes/supervisor.js)
+- Frontend implementation: [client/src/App.jsx](../client/src/App.jsx), [LoginPage.jsx](../client/src/pages/LoginPage.jsx), [SitesPage.jsx](../client/src/pages/SitesPage.jsx), [GuardsPage.jsx](../client/src/pages/GuardsPage.jsx), [SupervisorTodayPage.jsx](../client/src/pages/SupervisorTodayPage.jsx)
+- Automated verification:
+  - `server`: `16/16` tests passed (`health.test.js`, `sites-guards.test.js`, `supervisor-today.test.js`), `eslint .` passed, `prettier --check .` passed.
+  - `client`: `3/3` SSR smoke tests passed (`smoke.test.jsx`), `eslint .` passed, `prettier --check .` passed, `vite build` passed.
+  - Live HTTP proxy walkthrough (`:5173 -> :3001 -> pehra_dev`): Owner login (`200`), create site (`201`), create guard (`201`), Supervisor login (`200`), today (`200`), mark present (`200 ON_SHIFT VERIFIED`), audit check (`200`, `1` `SUPERVISOR_MARK_PRESENT`).
+
+### Untested
+- **Real browser DOM & `360px` visual rendering:** Client tests used React SSR (`renderToStaticMarkup`), not a real browser click session or `360px` viewport check.
+- **Zero interviews:** 0 of 3 Week 0 agency/supervisor discovery interviews conducted (`OQ-01`–`OQ-03` unvalidated).
+- **Unbuilt & untested specs:** `F02`, `F04`–`F07`, `F10`–`F11`, `F13`–`F20`; NFR scale/4G latency (`N01`–`N03`), webhook idempotency (`N04`), backup/restore (`N10`), DPDP Act 2023 retention (`N14`).
+
+### Smallest Next Action
+1. Manually click through `http://localhost:5173` in Chrome DevTools (`360px` mobile width) using the walkthrough steps in chat.
+2. Execute Week 0 Interview #1 with a real agency owner or supervisor before building `F02` or WhatsApp/replacement features.
 
 ---
 

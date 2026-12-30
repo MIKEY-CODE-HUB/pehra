@@ -134,6 +134,18 @@ describe('Phase 2: Sign-in, Sites, and Guards', () => {
     expect(guardCreate.body.warnings.length).toBe(1);
     const guardId = guardCreate.body.guard.id;
 
+    // Create unarmed guard omitting optional licence fields
+    const unarmedGuardCreate = await agent
+      .post('/api/guards')
+      .set('X-CSRF-Token', csrfToken)
+      .send({
+        guardCode: 'G-105',
+        name: 'Vikash Sharma',
+        phone: '9000000105',
+      });
+    expect(unarmedGuardCreate.status).toBe(201);
+    expect(unarmedGuardCreate.body.guard.armedLicenceExpiry).toBeNull();
+
     // Set eligibility then ban
     const eligRes = await agent
       .put(`/api/guards/${guardId}/eligibility/${siteId}`)

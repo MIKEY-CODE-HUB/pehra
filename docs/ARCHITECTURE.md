@@ -27,20 +27,27 @@ flowchart LR
 
 ---
 
-## 2. Module Boundaries & Rejected Complexity
+## 2. Module Boundaries & Implementation Status
 
+**Built in Phases 1–3 (`server/` + `client/`):**
 ```text
-src/
-├── domain/          # Pure state machine, Hinglish parser, replacement filters & scoring (zero DB/HTTP imports)
-├── adapters/        # WhatsAppAdapter (MetaCloudAdapter, LocalSimulatorAdapter)
-├── jobs/            # DB job poller (shift_prompt, shift_reminder, at_risk_check, offer_expiry, checkout_prompt)
-├── repositories/    # Parameterized SQL queries & transaction helpers (always scoped by agency_id)
-├── services/        # Use-case orchestration (confirmAttendance, acceptOffer, lockMonth, importRoster)
-├── http/            # Express routes, Zod validation, auth/tenant middleware, error handler
-└── web/             # React + Vite mobile-first Supervisor & desktop Owner views
+server/
+├── migrations/      # 001_foundation.sql, 002_sites_guards.sql, 003_shifts_attendance.sql
+├── src/
+│   ├── auth/        # rate-limit.js (in-memory login attempt limiter)
+│   ├── config/      # env.js (.env loader + runtime config)
+│   ├── db/          # pool.js (pg Pool + withTransaction), migrate.js, seed.js
+│   ├── domain/      # state-machine.js (pure transition table; zero DB/HTTP imports)
+│   ├── http/        # middleware.js (auth/RBAC/CSRF), validate.js (Zod/IST/phone), routes/
+│   └── services/    # attendance.js (atomic Mark Present + audit snapshot replay)
+└── tests/           # health.test.js, sites-guards.test.js, supervisor-today.test.js
+
+client/
+├── src/pages/       # LoginPage.jsx, SitesPage.jsx, GuardsPage.jsx, SupervisorTodayPage.jsx
+└── tests/           # smoke.test.jsx
 ```
 
-- **Rejected complexity `[SUGGESTED]`:** Separate microservices, Redis/BullMQ queues, WebSockets, GraphQL, Kafka, and ORMs hiding transactions are deferred (see [TECH_STACK.md](./TECH_STACK.md)). Keeping `domain/` pure lets one solo developer unit-test state transitions and ranking logic with zero mocking.
+**Planned / Not Yet Built:** `adapters/` (WhatsApp Cloud API & Simulator), `jobs/` (scheduler worker), replacement ranking engine (`F10`–`F11`), roster CSV (`F02`), check-out & exceptions (`F13`–`F14`), month lock & reconciliation (`F15`–`F16`).
 
 ---
 
@@ -218,9 +225,11 @@ Never-again commitments: supervisor never keeps a paper tally, scrolls WhatsApp 
 
 ---
 
-## 8. PostgreSQL Data Model (`[SUGGESTED]`)
+## 8. PostgreSQL Data Model
 
 All timestamps stored as `TIMESTAMPTZ` (UTC). Guards and sites are **never hard-deleted** once history exists (`is_active = false` soft deactivation).
+**Implemented in migrations `001`–`003`:** `user_sessions`, `agencies`, `users`, `supervisor_sites`, `sites`, `guards`, `guard_site_eligibility`, `shift_slots`, `assignments`, `attendance_events` (with `prevent_attendance_events_mutation()` DB trigger blocking `UPDATE`/`DELETE` for all roles).
+**Planned (not yet migrated):** `offers`, `leaves`, `messages`, `month_locks`, `adjustments`, `jobs`.
 
 | # | Table | Keys & Core Fields | Uniqueness & Foreign Keys | Deletion & Privacy Rules |
 |---|---|---|---|---|
@@ -277,6 +286,8 @@ Any failure in any statement (including `attendance_events`) aborts the entire t
 ## 10. API Contracts
 
 All error responses follow `{ "error": { "code": "...", "message": "...", "details": [...] } }` (see [BEST_PRACTICES.md](./BEST_PRACTICES.md)).
+**Implemented now:** `GET /health`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout`, `GET/POST /api/sites`, `PATCH /api/sites/:id`, `POST /api/sites/:id/deactivate`, `GET/POST /api/guards`, `PATCH /api/guards/:id`, `POST /api/guards/:id/deactivate`, `PUT /api/guards/:guardId/eligibility/:siteId`, `GET /api/supervisor/today`, `POST /api/assignments/:id/confirm`, `GET /api/assignments/:id/audit`.
+**Planned (not yet built):** all endpoints marked below outside the implemented list (`webhooks/whatsapp`, `dev/simulator`, `candidates`, `offers`, `checkout`, `exceptions`, `months/lock`, `reconciliation.csv`, `reports/sla`).
 
 | Endpoint | Request | Success (`2xx`) | `401` / `403` / `404` / `409` / `422` |
 |---|---|---|---|
