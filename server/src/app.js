@@ -1,10 +1,43 @@
 import express from 'express';
+import session from 'express-session';
+import connectPgSimple from 'connect-pg-simple';
 import { getPool } from './db/pool.js';
+import { getConfig } from './config/env.js';
+import { createLoginLimiter } from './auth/rate-limit.js';
+import { createAuthRouter } from './http/routes/auth.js';
+import { createSitesRouter } from './http/routes/sites.js';
+import { createGuardsRouter } from './http/routes/guards.js';
 
-export function createApp({ pool = getPool() } = {}) {
+const PgSessionStore = connectPgSimple(session);
+
+export function createApp({
+  pool = getPool(),
+  loginLimiter = createLoginLimiter(),
+} = {}) {
+  const config = getConfig();
   const app = express();
 
   app.use(express.json());
+
+  app.use(
+    session({
+      name: 'pehra.sid',
+      store: new PgSessionStore({
+        pool,
+        tableName: 'user_sessions',
+        createTableIfMissing: false,
+      }),
+      secret: config.sessionSecret,
+      resave: false,
+      saveUninitialized: false,
+      cookie: {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: config.nodeEnv === 'production',
+        maxAge: 1000 * 60 * 60 * 12,
+      },
+    })
+  );
 
   app.get('/health', async (_req, res) => {
     try {
@@ -20,6 +53,10 @@ export function createApp({ pool = getPool() } = {}) {
       });
     }
   });
+
+  app.use('/api/auth', createAuthRouter({ pool, loginLimiter }));
+  app.use('/api/sites', createSitesRouter({ pool }));
+  app.use('/api/guards', createGuardsRouter({ pool }));
 
   app.use((err, _req, res, _next) => {
     const status = err.status || 500;
